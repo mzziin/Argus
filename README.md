@@ -40,7 +40,7 @@ From `backend/`, migrate the development database and start the API with one wor
 
 ```sh
 .venv/bin/alembic upgrade head
-.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
+.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1 --no-proxy-headers
 ```
 
 In a second terminal, check the live API. Expect HTTP 200 and `Argus` as the OpenAPI `info.title`.
@@ -48,6 +48,8 @@ In a second terminal, check the live API. Expect HTTP 200 and `Argus` as the Ope
 ```sh
 curl -fsS http://127.0.0.1:8000/openapi.json
 ```
+
+`POST /auth/register` accepts a JSON email and a password of 15–128 characters. Registration allows 10 attempts per connecting address in a 60-second window. A throttled request receives HTTP 429 and a `Retry-After` header. The server command above disables forwarded address headers so the limit uses the actual connection address.
 
 Alembic enables pgvector in the development database. To verify the installed extension, run this from the repository root. Expect `vector` version `0.8.7`.
 

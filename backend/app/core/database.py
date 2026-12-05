@@ -3,8 +3,13 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.orm import DeclarativeBase
 
 from app.core.config import Settings
+
+
+class Base(DeclarativeBase):
+    pass
 
 
 @asynccontextmanager
