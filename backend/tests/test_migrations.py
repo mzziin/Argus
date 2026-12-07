@@ -56,7 +56,7 @@ def test_upgrade_enables_pgvector_and_can_be_repeated(
                     await session.scalar(
                         text("SELECT version_num FROM alembic_version")
                     )
-                    == "0003_create_device_sessions"
+                    == "0004_track_refresh_rotation"
                 )
                 assert (
                     await session.scalar(text("SELECT to_regclass('public.users')"))

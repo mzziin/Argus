@@ -1,12 +1,9 @@
 import asyncio
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
-import httpx
 import jwt
 import pytest
 from argon2 import PasswordHasher
@@ -17,27 +14,7 @@ from app.core.config import APISettings
 from app.main import app
 from app.modules.auth import rate_limit, router
 from app.modules.auth.models import RefreshSession, RefreshToken
-
-
-@asynccontextmanager
-async def api_client() -> AsyncIterator[httpx.AsyncClient]:
-    async with (
-        app.router.lifespan_context(app),
-        httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url="http://test"
-        ) as client,
-    ):
-        yield client
-
-
-async def register(client: httpx.AsyncClient) -> dict[str, str]:
-    credentials = {
-        "email": f"{uuid4().hex}@example.com",
-        "password": "  Árguș password  ",
-    }
-    response = await client.post("/auth/register", json=credentials)
-    assert response.status_code == 204
-    return credentials
+from tests.auth_helpers import api_client, register
 
 
 def test_login_creates_independent_sessions_and_resolves_each_user(

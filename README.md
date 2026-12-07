@@ -55,14 +55,26 @@ In a second terminal, check the live API. Expect HTTP 200 and `Argus` as the Ope
 curl -fsS http://127.0.0.1:8000/openapi.json
 ```
 
-`POST /auth/register` accepts a JSON email and a password of 15–128 characters. Registration and `POST /auth/login` share a limit of 10 attempts per connecting address in a 60-second window. A throttled request receives HTTP 429 and a `Retry-After` header. The server command above disables forwarded address headers so the limit uses the actual connection address.
-
 Alembic enables pgvector in the development database. To verify the installed extension, run this from the repository root. Expect `vector` version `0.8.7`.
 
 ```sh
 docker compose --env-file backend/.env exec -T db \
   sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "\dx vector"'
 ```
+
+## Authentication API
+
+| Request | Send | Result |
+| --- | --- | --- |
+| `POST /auth/register` | JSON with `email` and `password` (15–128 characters) | `204` creates the account. `409` means the email is already registered. |
+| `POST /auth/login` | JSON with `email` and `password` | `200` creates a device session and returns an `access_token`, `refresh_token`, `token_type`, and `expires_in`. |
+| `GET /users/me` | `Authorization: Bearer <access_token>` | `200` returns the signed-in account's `id` and `email`. |
+| `POST /auth/refresh` | JSON with the latest `refresh_token` | `200` returns a replacement token pair. Keep the new pair together. |
+| `POST /auth/logout` | JSON with the device's `refresh_token` | `204` signs out that device. Repeating logout returns `204`. |
+
+Access tokens expire after 15 minutes. Refresh works without an access token and renews the 30-day inactivity window up to the session's 365-day deadline. Send one refresh request at a time per device. Reusing a consumed refresh token revokes that device's session. If a successful refresh response is lost and the old token is retried, sign in again on that device. Access tokens issued before logout or revocation can still be used until they expire.
+
+Registration and login share a limit of 10 attempts per connecting address in a 60-second window. A throttled request receives HTTP 429 and a `Retry-After` header. The server command above disables forwarded address headers so the limit uses the actual connection address. Invalid credentials and unusable tokens return HTTP 401. Token responses include `Cache-Control: no-store`.
 
 ## Install the CLI package
 

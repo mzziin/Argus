@@ -25,6 +25,10 @@ class RegistrationRequest(CredentialsRequest):
     pass
 
 
+class RefreshRequest(BaseModel):
+    refresh_token: SecretStr
+
+
 class TokenPair(BaseModel):
     access_token: str
     token_type: Literal["bearer"] = "bearer"
