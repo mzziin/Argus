@@ -20,6 +20,12 @@ cp backend/.env.example backend/.env
 
 Set `POSTGRES_PASSWORD` in `backend/.env`. The example sets `POSTGRES_DB=argus` and `ARGUS_TEST_DB=argus_test`. Keep the test database name different from the development database name. PostgreSQL listens on `127.0.0.1:5432` by default. If port 5432 is in use, set `POSTGRES_PORT` to an available port in `backend/.env`. Compose and the backend both use that value. Shell environment variables take precedence over the file. Keep `backend/.env` local.
 
+Generate a dedicated signing secret and set `ARGUS_JWT_SECRET` in `backend/.env` to the command's output. The API requires this secret at startup. Alembic uses only the database settings.
+
+```sh
+python3.12 -c 'import secrets; print(secrets.token_hex(32))'
+```
+
 From `backend/`, create the virtual environment and install the pins.
 
 ```sh
@@ -49,7 +55,7 @@ In a second terminal, check the live API. Expect HTTP 200 and `Argus` as the Ope
 curl -fsS http://127.0.0.1:8000/openapi.json
 ```
 
-`POST /auth/register` accepts a JSON email and a password of 15–128 characters. Registration allows 10 attempts per connecting address in a 60-second window. A throttled request receives HTTP 429 and a `Retry-After` header. The server command above disables forwarded address headers so the limit uses the actual connection address.
+`POST /auth/register` accepts a JSON email and a password of 15–128 characters. Registration and `POST /auth/login` share a limit of 10 attempts per connecting address in a 60-second window. A throttled request receives HTTP 429 and a `Retry-After` header. The server command above disables forwarded address headers so the limit uses the actual connection address.
 
 Alembic enables pgvector in the development database. To verify the installed extension, run this from the repository root. Expect `vector` version `0.8.7`.
 

@@ -13,8 +13,8 @@ class Base(DeclarativeBase):
 
 
 @asynccontextmanager
-async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    engine = create_async_engine(Settings().database_url, hide_parameters=True)
+async def lifespan(app: FastAPI, settings: Settings) -> AsyncIterator[None]:
+    engine = create_async_engine(settings.database_url, hide_parameters=True)
     try:
         app.state.session_factory = async_sessionmaker(engine)
         yield

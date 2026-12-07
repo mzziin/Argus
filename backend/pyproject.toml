@@ -11,6 +11,7 @@ dependencies = [
     "fastapi",
     "pydantic",
     "pydantic-settings",
+    "PyJWT",
     "sqlalchemy[asyncio]>=2,<3",
     "uvicorn",
 ]

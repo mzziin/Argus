@@ -1,11 +1,13 @@
-from typing import Annotated
+from typing import Annotated, Literal
 from unicodedata import normalize
 
 from email_validator import EmailNotValidError, validate_email
 from pydantic import BaseModel, Field, SecretStr, field_validator
 
+from app.modules.auth.tokens import ACCESS_TOKEN_SECONDS
 
-class RegistrationRequest(BaseModel):
+
+class CredentialsRequest(BaseModel):
     email: str
     password: Annotated[SecretStr, Field(min_length=15, max_length=128)]
 
@@ -17,3 +19,14 @@ class RegistrationRequest(BaseModel):
         except EmailNotValidError:
             raise ValueError("Invalid email address") from None
         return normalize("NFC", address.normalized.casefold())
+
+
+class RegistrationRequest(CredentialsRequest):
+    pass
+
+
+class TokenPair(BaseModel):
+    access_token: str
+    token_type: Literal["bearer"] = "bearer"
+    expires_in: int = ACCESS_TOKEN_SECONDS
+    refresh_token: str
