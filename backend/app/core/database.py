@@ -3,13 +3,18 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.orm import DeclarativeBase
 
 from app.core.config import Settings
 
 
+class Base(DeclarativeBase):
+    pass
+
+
 @asynccontextmanager
-async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    engine = create_async_engine(Settings().database_url, hide_parameters=True)
+async def lifespan(app: FastAPI, settings: Settings) -> AsyncIterator[None]:
+    engine = create_async_engine(settings.database_url, hide_parameters=True)
     try:
         app.state.session_factory = async_sessionmaker(engine)
         yield

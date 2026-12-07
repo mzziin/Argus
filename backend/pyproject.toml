@@ -4,10 +4,14 @@ version = "0.1.0"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "alembic",
+    "anyio",
+    "argon2-cffi",
     "asyncpg",
+    "email-validator",
     "fastapi",
     "pydantic",
     "pydantic-settings",
+    "PyJWT",
     "sqlalchemy[asyncio]>=2,<3",
     "uvicorn",
 ]

@@ -1,7 +1,8 @@
 from pathlib import Path
+from re import fullmatch
 from typing import Annotated
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import URL
 
@@ -33,3 +34,14 @@ class Settings(BaseSettings):
             port=self.postgres_port,
             database=self.postgres_db,
         )
+
+
+class APISettings(Settings):
+    argus_jwt_secret: SecretStr
+
+    @field_validator("argus_jwt_secret")
+    @classmethod
+    def validate_signing_secret(cls, secret: SecretStr) -> SecretStr:
+        if not fullmatch(r"(?:[0-9a-fA-F]{2}){32,}", secret.get_secret_value()):
+            raise ValueError("Expected at least 32 bytes encoded as hexadecimal")
+        return secret
