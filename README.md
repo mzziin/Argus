@@ -7,6 +7,7 @@ Argus is a codebase exploration project built around semantic search and answers
 - Python 3.12 with `venv` and pip.
 - Docker with the Compose plugin and access to a running Docker daemon.
 - `curl` for checking the live API.
+- Git on a POSIX system such as Linux, macOS, or WSL for repository ingestion.
 
 The commands below use a POSIX shell. On Windows, use Git Bash for the shell examples, create each environment with `py -3.12 -m venv .venv`, and use the corresponding executables under `.venv/Scripts/`.
 
@@ -75,6 +76,22 @@ docker compose --env-file backend/.env exec -T db \
 Access tokens expire after 15 minutes. Refresh works without an access token and renews the 30-day inactivity window up to the session's 365-day deadline. Send one refresh request at a time per device. Reusing a consumed refresh token revokes that device's session. If a successful refresh response is lost and the old token is retried, sign in again on that device. Access tokens issued before logout or revocation can still be used until they expire.
 
 Registration and login share a limit of 10 attempts per connecting address in a 60-second window. A throttled request receives HTTP 429 and a `Retry-After` header. The server command above disables forwarded address headers so the limit uses the actual connection address. Invalid credentials and unusable tokens return HTTP 401. Token responses include `Cache-Control: no-store`.
+
+## Repository API
+
+Sign in and send `Authorization: Bearer <access_token>` with each request.
+
+| Request | Result |
+| --- | --- |
+| `GET /repositories/discover?url=…&page=1` | List up to 30 branches for a public HTTPS GitHub repository. Use `next_page` to request the next page. |
+| `POST /repositories` | Send JSON with `url` and optional `branch`. Argus uses the default branch when omitted. A `202` starts or joins an ingestion. A `200` reuses a completed file manifest. Both return `association_id`, `ingestion_id`, and `state`. |
+| `GET /repositories/{association_id}/ingestions/{ingestion_id}` | Poll the target commit, state, stage, file counts, and any failure reason. The terminal states are `ingested`, `failed`, and `interrupted`. |
+| `GET /repositories` | List your tracked repository branches and their availability. |
+| `DELETE /repositories/{association_id}` | Remove your association and its progress access. Returns `204`. |
+
+Ingestion continues after the client disconnects. Repeat the same add request after a failure or interruption to retry. A `409` means a different snapshot of the branch is in progress. A `503` includes `Retry-After` when verification or queue capacity is temporarily unavailable. A completed manifest has `index_ready=false` until searchable indexes are implemented.
+
+Run the API with one worker. It processes one ingestion at a time and queues up to eight more. Git fetches one branch at depth one with a 120-second deadline, 64 KiB of retained diagnostics, and a 512 MiB sampled disk limit. Argus rejects repositories reported above 256 MiB, caps each scan at 10,000 tracked entries, and skips files over 1 MiB. It stores file metadata and removes the temporary clone when processing ends. A restart marks unfinished attempts interrupted and clears abandoned clone directories.
 
 ## Install the CLI package
 

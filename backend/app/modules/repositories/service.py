@@ -1,4 +1,4 @@
-from asyncio import Lock
+import asyncio
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
@@ -14,6 +14,8 @@ from app.integrations.github import (
     RepositoryName,
     parse_repository_url,
 )
+from app.modules.indexing.models import IngestionAttempt
+from app.modules.indexing.queue import IngestionQueue
 from app.modules.repositories.models import (
     Repository,
     RepositoryBinding,
@@ -22,6 +24,7 @@ from app.modules.repositories.models import (
 )
 from app.modules.repositories.schemas import (
     AddedRepository,
+    IngestionProgress,
     RepositoryAssociation,
     RepositoryDiscovery,
 )
@@ -50,11 +53,15 @@ class BranchVerification:
 
 class RepositoryService:
     def __init__(
-        self, sessions: async_sessionmaker[AsyncSession], github: GitHubClient
+        self,
+        sessions: async_sessionmaker[AsyncSession],
+        github: GitHubClient,
+        queue: IngestionQueue,
     ) -> None:
         self.sessions = sessions
         self.github = github
-        self.writes = Lock()
+        self.queue = queue
+        self.writes = asyncio.Lock()
 
     async def discover(self, name: RepositoryName, page: int) -> RepositoryDiscovery:
         observed = await self._observe(name, advisory=True)
@@ -89,7 +96,13 @@ class RepositoryService:
             if cached is not None:
                 return cached
             raise
-        return await self._grant(user_id, observed, selected, sha)
+        # Finish a submitted admission even if the request is cancelled during commit.
+        admission = asyncio.create_task(self._grant(user_id, observed, selected, sha))
+        try:
+            return await asyncio.shield(admission)
+        except asyncio.CancelledError:
+            await asyncio.gather(admission, return_exceptions=True)
+            raise
 
     async def list_associations(self, user_id: UUID) -> list[RepositoryAssociation]:
         async with self.sessions() as session:
@@ -114,6 +127,26 @@ class RepositoryService:
                 .returning(UserRepository.id)
             )
         return removed is not None
+
+    async def ingestion_progress(
+        self, user_id: UUID, association_id: UUID, ingestion_id: UUID
+    ) -> IngestionProgress | None:
+        async with self.sessions() as session:
+            attempt = await session.scalar(
+                select(IngestionAttempt)
+                .join(
+                    UserRepository,
+                    UserRepository.branch_id == IngestionAttempt.branch_id,
+                )
+                .where(
+                    UserRepository.id == association_id,
+                    UserRepository.user_id == user_id,
+                    IngestionAttempt.id == ingestion_id,
+                )
+            )
+            return (
+                IngestionProgress.from_attempt(attempt) if attempt is not None else None
+            )
 
     async def verify_snapshot_branch(self, branch_id: UUID) -> BranchVerification:
         async with self.sessions() as session:
@@ -236,7 +269,7 @@ class RepositoryService:
     async def _grant(
         self, user_id: UUID, observed: Observation, branch: str, sha: str
     ) -> AddedRepository:
-        async with self.writes, self.sessions.begin() as session:
+        async with self.writes, self.sessions() as session:
             repository = await _recheck_identity(session, observed)
             tracked = await _tracked_branch(session, repository.github_id, branch)
             if tracked is None:
@@ -254,6 +287,8 @@ class RepositoryService:
             now = utcnow()
             if not _is_available(repository, tracked, now):
                 raise GitHubUnavailable
+            attempt, enqueue = await self.queue.admit(session, tracked.id, sha)
+            assert attempt is not None
             association = await session.scalar(
                 select(UserRepository).where(
                     UserRepository.user_id == user_id,
@@ -266,14 +301,19 @@ class RepositoryService:
                 await session.flush()
             result = AddedRepository(
                 **_association_fields(association, repository, tracked, now),
-                target_sha=tracked.target_sha,
+                ingestion_id=attempt.id,
+                target_sha=attempt.target_sha,
+                state=attempt.state,
             )
+            await session.commit()
+            if enqueue:
+                self.queue.enqueue(result.ingestion_id)
         return result
 
     async def _owned_fresh_association(
         self, user_id: UUID, name: RepositoryName, branch: str | None
     ) -> AddedRepository | None:
-        async with self.sessions() as session:
+        async with self.writes, self.sessions() as session:
             row = (
                 await session.execute(
                     _associations(user_id)
@@ -292,10 +332,18 @@ class RepositoryService:
             if row is not None:
                 association, repository, tracked = row
                 if _is_available(repository, tracked, now):
-                    return AddedRepository(
-                        **_association_fields(association, repository, tracked, now),
-                        target_sha=tracked.target_sha,
+                    attempt, _ = await self.queue.admit(
+                        session, tracked.id, tracked.target_sha, allow_new=False
                     )
+                    if attempt is not None:
+                        return AddedRepository(
+                            **_association_fields(
+                                association, repository, tracked, now
+                            ),
+                            ingestion_id=attempt.id,
+                            target_sha=attempt.target_sha,
+                            state=attempt.state,
+                        )
         return None
 
     async def _suspend_repository(

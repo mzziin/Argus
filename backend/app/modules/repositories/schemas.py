@@ -4,6 +4,9 @@ from uuid import UUID
 from pydantic import BaseModel, field_validator
 
 from app.integrations.github import validate_branch
+from app.modules.indexing.models import IngestionAttempt
+
+IngestionState = Literal["queued", "running", "ingested", "failed", "interrupted"]
 
 
 class AddRepository(BaseModel):
@@ -32,4 +35,29 @@ class RepositoryAssociation(BaseModel):
 
 
 class AddedRepository(RepositoryAssociation):
+    ingestion_id: UUID
     target_sha: str
+    state: IngestionState
+
+
+class IngestionProgress(BaseModel):
+    ingestion_id: UUID
+    target_sha: str
+    state: IngestionState
+    stage: str
+    tracked_count: int | None
+    eligible_count: int | None
+    failure_reason: str | None
+    index_ready: Literal[False] = False
+
+    @classmethod
+    def from_attempt(cls, attempt: IngestionAttempt) -> "IngestionProgress":
+        return cls(
+            ingestion_id=attempt.id,
+            target_sha=attempt.target_sha,
+            state=attempt.state,
+            stage=attempt.stage,
+            tracked_count=attempt.tracked_count,
+            eligible_count=attempt.eligible_count,
+            failure_reason=attempt.failure_reason,
+        )

@@ -16,6 +16,7 @@ from app.integrations.github import GitHubClient, RepositoryName
 from app.main import app
 from app.modules.indexing import scan, service
 from app.modules.indexing.models import IngestionAttempt, SnapshotFile
+from app.modules.indexing.queue import IngestionQueue
 from app.modules.indexing.service import (
     SnapshotIngestor,
     SnapshotTarget,
@@ -140,7 +141,7 @@ def test_git_drains_both_streams_and_bounds_diagnostics(
     asyncio.run(check())
 
 
-@pytest.mark.parametrize("failure", ["time", "disk"])
+@pytest.mark.parametrize("failure", ["time", "disk", "cancel"])
 def test_acquisition_kills_the_process_group(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
@@ -165,8 +166,18 @@ time.sleep(60)
         monkeypatch.setattr(git_module, "DISK_LIMIT", 8192)
 
     async def check() -> None:
-        with pytest.raises(SnapshotError, match=f"{failure} limit"):
-            await Git().acquire(REPOSITORY, "main", tmp_path / "clone")
+        acquire = Git().acquire(REPOSITORY, "main", tmp_path / "clone")
+        if failure == "cancel":
+            task = asyncio.create_task(acquire)
+            async with asyncio.timeout(2):
+                while not (tmp_path / "clone" / "large").is_file():
+                    await asyncio.sleep(0.01)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        else:
+            with pytest.raises(SnapshotError, match=f"{failure} limit"):
+                await acquire
         child = int((tmp_path / "child").read_text())
         status = Path(f"/proc/{child}/stat")
         async with asyncio.timeout(2):
@@ -243,7 +254,7 @@ def test_ingestion_preserves_the_manifest_when_a_later_attempt_fails(
             httpx.AsyncClient(transport=httpx.MockTransport(github)) as upstream,
         ):
             repositories = RepositoryService(
-                app.state.session_factory, GitHubClient(upstream)
+                app.state.session_factory, GitHubClient(upstream), IngestionQueue()
             )
             git = ObservedGit(source)
             ingestor = SnapshotIngestor(repositories, work_root, git)

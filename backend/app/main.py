@@ -16,6 +16,8 @@ from app.modules.auth.service import (
     MAX_CONCURRENT_PASSWORD_OPERATIONS,
     create_dummy_hash,
 )
+from app.modules.indexing.queue import IngestionQueue, snapshot_work_root
+from app.modules.indexing.service import SnapshotIngestor
 from app.modules.repositories.router import (
     github_not_found,
     github_unavailable,
@@ -43,10 +45,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             headers={"Accept": "application/vnd.github+json", "User-Agent": "Argus"},
         ) as client,
     ):
-        app.state.repositories = RepositoryService(
-            app.state.session_factory, GitHubClient(client)
-        )
-        yield
+        sessions = app.state.session_factory
+        queue = IngestionQueue()
+        repositories = RepositoryService(sessions, GitHubClient(client), queue)
+        app.state.repositories = repositories
+        work_root = snapshot_work_root(settings)
+        ingestor = SnapshotIngestor(repositories, work_root)
+        async with queue.lifespan(sessions, work_root, ingestor.run):
+            yield
 
 
 app = FastAPI(title="Argus", lifespan=lifespan)

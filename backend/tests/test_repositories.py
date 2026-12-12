@@ -2,7 +2,7 @@ import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
@@ -13,10 +13,19 @@ from app.integrations.github import (
     parse_repository_url,
 )
 from app.main import app
+from app.modules.indexing.service import SnapshotIngestor
 from app.modules.repositories import service
 from tests.auth_helpers import api_client, register
 
 SHA = "ab" * 20
+
+
+@pytest.fixture(autouse=True)
+def pause_ingestion(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def pause(_ingestor: SnapshotIngestor, _ingestion_id: UUID) -> None:
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(SnapshotIngestor, "run", pause)
 
 
 def repository_id() -> int:
@@ -181,7 +190,7 @@ def test_discover_paginates_and_add_resolves_an_off_page_branch(
                 json={"url": url, "branch": "release/off-page"},
                 headers=auth,
             )
-            assert default.status_code == explicit.status_code == 200
+            assert default.status_code == explicit.status_code == 202
             assert default.json()["branch"] == "main"
             assert explicit.json()["branch"] == "release/off-page"
             assert (
@@ -221,20 +230,20 @@ def test_rename_preserves_association_and_url_reuse_creates_a_distinct_identity(
             first = await client.post(
                 "/repositories", json={"url": old_url}, headers=auth
             )
-            assert first.status_code == 200
+            assert first.status_code == 202
             first_id = first.json()["association_id"]
             mode = "rename"
             renamed = await client.post(
                 "/repositories", json={"url": old_url, "branch": "main"}, headers=auth
             )
-            assert renamed.status_code == 200
+            assert renamed.status_code == 202
             assert renamed.json()["association_id"] == first_id
             assert renamed.json()["canonical_url"] == new_url
             assert renamed.json()["branch"] == "main"
             new_default = await client.post(
                 "/repositories", json={"url": new_url}, headers=auth
             )
-            assert new_default.status_code == 200
+            assert new_default.status_code == 202
             assert new_default.json()["branch"] == "new-default"
             assert new_default.json()["association_id"] != first_id
 
@@ -242,7 +251,7 @@ def test_rename_preserves_association_and_url_reuse_creates_a_distinct_identity(
             second = await client.post(
                 "/repositories", json={"url": old_url}, headers=auth
             )
-            assert second.status_code == 200
+            assert second.status_code == 202
             assert second.json()["association_id"] != first_id
             listed = {
                 item["association_id"]: item
@@ -254,7 +263,7 @@ def test_rename_preserves_association_and_url_reuse_creates_a_distinct_identity(
             restored = await client.post(
                 "/repositories", json={"url": new_url, "branch": "main"}, headers=auth
             )
-            assert restored.status_code == 200
+            assert restored.status_code == 202
             assert restored.json()["association_id"] == first_id
             assert restored.json()["available"] is True
 
@@ -288,7 +297,7 @@ def test_fresh_checks_are_per_user_and_removal_is_independent(
         async with repository_api(handle) as client:
             alice, bob = await token(client), await token(client)
             first = await client.post("/repositories", json={"url": url}, headers=alice)
-            assert first.status_code == 200 and requests == 2
+            assert first.status_code == 202 and requests == 2
             path = f"/repositories/{first.json()['association_id']}"
             outage = True
             now += timedelta(minutes=15) - timedelta(microseconds=1)
@@ -297,7 +306,7 @@ def test_fresh_checks_are_per_user_and_removal_is_independent(
             assert (await client.get("/repositories", headers=bob)).json() == []
             assert (
                 await client.post("/repositories", json={"url": url}, headers=alice)
-            ).status_code == 200
+            ).status_code == 202
             now += timedelta(microseconds=1)
             assert (
                 await client.post("/repositories", json={"url": url}, headers=alice)
@@ -307,7 +316,7 @@ def test_fresh_checks_are_per_user_and_removal_is_independent(
             ] is False
             outage = False
             second = await client.post("/repositories", json={"url": url}, headers=bob)
-            assert second.status_code == 200 and requests == 7
+            assert second.status_code == 202 and requests == 7
             assert second.json()["association_id"] != first.json()["association_id"]
             assert (await client.delete(path, headers=bob)).status_code == 404
             assert (await client.delete(path, headers=alice)).status_code == 204
@@ -347,7 +356,7 @@ def test_confirmed_loss_blocks_an_earlier_positive_observation(
             alice, bob = await token(client), await token(client)
             assert (
                 await client.post("/repositories", json={"url": url}, headers=alice)
-            ).status_code == 200
+            ).status_code == 202
             delay_next = True
             async with asyncio.TaskGroup() as group:
                 delayed = group.create_task(
@@ -370,7 +379,7 @@ def test_confirmed_loss_blocks_an_earlier_positive_observation(
             restored = await client.post(
                 "/repositories", json={"url": url}, headers=alice
             )
-            assert restored.status_code == 200 and restored.json()["available"] is True
+            assert restored.status_code == 202 and restored.json()["available"] is True
 
     asyncio.run(check())
 

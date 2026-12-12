@@ -13,9 +13,11 @@ from app.integrations.github import (
     parse_repository_url,
 )
 from app.modules.auth.dependencies import get_current_user
+from app.modules.indexing.queue import IngestionConflict, IngestionQueueFull
 from app.modules.repositories.schemas import (
     AddedRepository,
     AddRepository,
+    IngestionProgress,
     RepositoryAssociation,
     RepositoryDiscovery,
 )
@@ -59,11 +61,25 @@ async def discover(
     return await service.discover(_repository_name(url), page)
 
 
-@router.post("")
+@router.post("", responses={202: {"model": AddedRepository}})
 async def add_repository(
-    payload: AddRepository, user_id: UserID, service: Repositories
+    payload: AddRepository, response: Response, user_id: UserID, service: Repositories
 ) -> AddedRepository:
-    return await service.add(user_id, _repository_name(payload.url), payload.branch)
+    try:
+        added = await service.add(
+            user_id, _repository_name(payload.url), payload.branch
+        )
+    except IngestionConflict as error:
+        raise HTTPException(
+            409, "A different snapshot is already in progress"
+        ) from error
+    except IngestionQueueFull as error:
+        raise HTTPException(
+            503, "Ingestion queue is full. Retry later.", headers={"Retry-After": "60"}
+        ) from error
+    if added.state != "ingested":
+        response.status_code = 202
+    return added
 
 
 @router.get("")
@@ -71,6 +87,16 @@ async def list_repositories(
     user_id: UserID, service: Repositories
 ) -> list[RepositoryAssociation]:
     return await service.list_associations(user_id)
+
+
+@router.get("/{association_id}/ingestions/{ingestion_id}")
+async def ingestion_progress(
+    association_id: UUID, ingestion_id: UUID, user_id: UserID, service: Repositories
+) -> IngestionProgress:
+    progress = await service.ingestion_progress(user_id, association_id, ingestion_id)
+    if progress is None:
+        raise HTTPException(404, "Ingestion not found")
+    return progress
 
 
 @router.delete("/{association_id}", status_code=204, response_class=Response)

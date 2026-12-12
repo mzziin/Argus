@@ -5,13 +5,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID
 
-from sqlalchemy import insert, select, update
+from sqlalchemy import insert, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.integrations.git import Git, SnapshotError
 from app.integrations.github import GitHubNotFound, GitHubUnavailable
 from app.modules.indexing.models import IngestionAttempt, SnapshotFile
+from app.modules.indexing.queue import INTERRUPTED_REASON, completed_attempt
 from app.modules.indexing.scan import FILE_POLICY_VERSION, scan_snapshot
 from app.modules.repositories.service import RepositoryService
 
@@ -35,16 +36,8 @@ async def reusable_manifest(
         )
     ):
         return None
-    return await session.scalar(
-        select(IngestionAttempt)
-        .where(
-            IngestionAttempt.branch_id == target.branch_id,
-            IngestionAttempt.target_sha == target.sha,
-            IngestionAttempt.policy_version == target.policy_version,
-            IngestionAttempt.state == "ingested",
-        )
-        .order_by(IngestionAttempt.id)
-        .limit(1)
+    return await completed_attempt(
+        session, target.branch_id, target.sha, target.policy_version
     )
 
 
@@ -79,7 +72,7 @@ class SnapshotIngestor:
         try:
             await self._scan(ingestion_id, target)
         except asyncio.CancelledError:
-            await self._finish(ingestion_id, "interrupted", "Ingestion was interrupted")
+            await self._finish(ingestion_id, "interrupted", INTERRUPTED_REASON)
             raise
         except GitHubNotFound:
             await self._finish(
