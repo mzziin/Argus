@@ -200,11 +200,9 @@ def test_api_startup_requires_valid_signing_secret(
 
 
 def test_login_and_registration_share_the_attempt_limit(
+    migrated_database: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("POSTGRES_DB", "unused_db")
-    monkeypatch.setenv("POSTGRES_USER", "unused_user")
-    monkeypatch.setenv("POSTGRES_PASSWORD", "unused_password")
     now = 100.0
     monkeypatch.setattr(rate_limit, "monotonic", lambda: now)
     login_user = AsyncMock(return_value=None)

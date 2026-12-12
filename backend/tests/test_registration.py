@@ -14,13 +14,6 @@ from app.modules.auth.schemas import RegistrationRequest
 from app.modules.users.models import User
 
 
-@pytest.fixture
-def no_database(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("POSTGRES_DB", "unused_db")
-    monkeypatch.setenv("POSTGRES_USER", "unused_user")
-    monkeypatch.setenv("POSTGRES_PASSWORD", "unused_password")
-
-
 def test_concurrent_registration_preserves_the_winners_password(
     migrated_database: str,
 ) -> None:
@@ -98,7 +91,7 @@ def test_password_boundaries_preserve_spaces_and_unicode(length: int) -> None:
     ],
 )
 def test_invalid_registration_redacts_input(
-    email: str, password: str, no_database: None, caplog: pytest.LogCaptureFixture
+    email: str, password: str, migrated_database: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     async def check_registration() -> None:
         async with (
@@ -121,7 +114,7 @@ def test_invalid_registration_redacts_input(
 
 
 def test_registration_throttles_before_work_and_recovers(
-    no_database: None, monkeypatch: pytest.MonkeyPatch
+    migrated_database: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     now = 100.0
     monkeypatch.setattr(rate_limit, "monotonic", lambda: now)

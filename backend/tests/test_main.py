@@ -1,16 +1,11 @@
 import asyncio
 
 import httpx
-import pytest
 
 from app.main import app
 
 
-def test_openapi_identifies_argus(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("POSTGRES_DB", "unused_db")
-    monkeypatch.setenv("POSTGRES_USER", "unused_user")
-    monkeypatch.setenv("POSTGRES_PASSWORD", "unused_password")
-
+def test_openapi_identifies_argus(migrated_database: str) -> None:
     async def check_openapi() -> None:
         async with (
             app.router.lifespan_context(app),

@@ -9,6 +9,7 @@ dependencies = [
     "asyncpg",
     "email-validator",
     "fastapi",
+    "httpx",
     "pydantic",
     "pydantic-settings",
     "PyJWT",
@@ -17,7 +18,7 @@ dependencies = [
 ]
 
 [dependency-groups]
-dev = ["httpx", "pytest", "ruff"]
+dev = ["pytest", "ruff"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
