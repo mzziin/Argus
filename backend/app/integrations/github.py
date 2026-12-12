@@ -81,6 +81,7 @@ class PublicRepository:
     github_id: int
     name: RepositoryName
     default_branch: str
+    size_kib: int | None = None
 
     @property
     def branches_url(self) -> str:
@@ -108,8 +109,11 @@ class GitHubClient:
             ):
                 raise ValueError
             canonical = parse_repository_url(f"https://github.com/{data['full_name']}")
+            size = data.get("size")
+            if size is not None and (type(size) is not int or size < 0):
+                raise ValueError
             return PublicRepository(
-                github_id, canonical, validate_branch(data["default_branch"])
+                github_id, canonical, validate_branch(data["default_branch"]), size
             )
         except (ValueError, TypeError, KeyError) as error:
             raise GitHubUnavailable from error

@@ -12,6 +12,7 @@ from app.integrations.github import (
     GitHubUnavailable,
     PublicRepository,
     RepositoryName,
+    parse_repository_url,
 )
 from app.modules.repositories.models import (
     Repository,
@@ -38,6 +39,13 @@ class Observation:
     remote: PublicRepository
     started_at: datetime
     recorded_at: datetime
+
+
+@dataclass(frozen=True)
+class BranchVerification:
+    observation: Observation
+    branch: str
+    sha: str
 
 
 class RepositoryService:
@@ -106,6 +114,62 @@ class RepositoryService:
                 .returning(UserRepository.id)
             )
         return removed is not None
+
+    async def verify_snapshot_branch(self, branch_id: UUID) -> BranchVerification:
+        async with self.sessions() as session:
+            row = (
+                await session.execute(
+                    select(
+                        Repository.github_id,
+                        Repository.canonical_url,
+                        TrackedBranch.name,
+                    )
+                    .join(
+                        TrackedBranch, TrackedBranch.github_id == Repository.github_id
+                    )
+                    .where(TrackedBranch.id == branch_id)
+                )
+            ).one_or_none()
+        if row is None:
+            raise GitHubNotFound
+        github_id, url, branch = row
+        observation = await self._observe(parse_repository_url(url), advisory=True)
+        if observation.remote.github_id != github_id:
+            raise GitHubNotFound
+        try:
+            sha = await self.github.branch_sha(observation.remote, branch)
+        except GitHubNotFound:
+            await self._suspend_branch(observation, branch)
+            raise
+        return BranchVerification(observation, branch, sha)
+
+    async def accept_snapshot_verification(
+        self, session: AsyncSession, branch_id: UUID, verification: BranchVerification
+    ) -> None:
+        """Recheck an observation in the caller's serialized write transaction."""
+        observed = verification.observation
+        repository = await _recheck_identity(session, observed)
+        tracked = await session.get(TrackedBranch, branch_id)
+        if tracked is None or (tracked.github_id, tracked.name) != (
+            repository.github_id,
+            verification.branch,
+        ):
+            raise GitHubNotFound
+        _refresh_tracked(tracked, observed, verification.sha)
+        if not _is_available(repository, tracked, utcnow()):
+            raise GitHubUnavailable
+
+    async def snapshot_is_available(
+        self, session: AsyncSession, branch_id: UUID, sha: str
+    ) -> bool:
+        row = (
+            await session.execute(
+                select(Repository, TrackedBranch)
+                .join(TrackedBranch, TrackedBranch.github_id == Repository.github_id)
+                .where(TrackedBranch.id == branch_id, TrackedBranch.target_sha == sha)
+            )
+        ).one_or_none()
+        return row is not None and _is_available(*row, utcnow())
 
     async def _observe(
         self, name: RepositoryName, *, advisory: bool = False
@@ -184,13 +248,8 @@ class RepositoryService:
                 )
                 session.add(tracked)
                 await session.flush()
-            elif _after(tracked.suspended_at, observed.started_at):
-                raise GitHubUnavailable
-            elif tracked.verified_at <= observed.started_at:
-                tracked.target_sha = sha
-                tracked.verified_at = observed.started_at
-            elif tracked.target_sha != sha:
-                raise GitHubUnavailable
+            else:
+                _refresh_tracked(tracked, observed, sha)
 
             now = utcnow()
             if not _is_available(repository, tracked, now):
@@ -292,6 +351,16 @@ def _association_fields(
 
 def _after(timestamp: datetime | None, threshold: datetime) -> bool:
     return timestamp is not None and timestamp > threshold
+
+
+def _refresh_tracked(tracked: TrackedBranch, observed: Observation, sha: str) -> None:
+    if _after(tracked.suspended_at, observed.started_at):
+        raise GitHubUnavailable
+    if tracked.verified_at <= observed.started_at:
+        tracked.target_sha = sha
+        tracked.verified_at = observed.started_at
+    elif tracked.target_sha != sha:
+        raise GitHubUnavailable
 
 
 def _is_available(repository: Repository, branch: TrackedBranch, now: datetime) -> bool:

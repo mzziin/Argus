@@ -56,7 +56,7 @@ def test_upgrade_enables_pgvector_and_can_be_repeated(
                     await session.scalar(
                         text("SELECT version_num FROM alembic_version")
                     )
-                    == "0005_track_repositories"
+                    == "0006_record_snapshot_manifests"
                 )
                 assert (
                     await session.scalar(text("SELECT to_regclass('public.users')"))
