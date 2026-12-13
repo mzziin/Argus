@@ -14,7 +14,7 @@ from app.integrations import git as git_module
 from app.integrations.git import Git, SnapshotError
 from app.integrations.github import GitHubClient, RepositoryName
 from app.main import app
-from app.modules.indexing import scan, service
+from app.modules.indexing import processor, scan, service
 from app.modules.indexing.models import IngestionAttempt, SnapshotFile
 from app.modules.indexing.queue import IngestionQueue
 from app.modules.indexing.service import (
@@ -289,6 +289,7 @@ def test_ingestion_preserves_the_manifest_when_a_later_attempt_fails(
                             branch_id=branch_id,
                             target_sha=target_sha,
                             policy_version=scan.FILE_POLICY_VERSION,
+                            processing_version=processor.PROCESSING_VERSION,
                             state="queued",
                             stage="queued",
                         )
@@ -307,8 +308,14 @@ def test_ingestion_preserves_the_manifest_when_a_later_attempt_fails(
                 first.tracked_count,
                 first.eligible_count,
             ) == ("ingested", "complete", 1, 1)
+            assert (first.chunk_count, first.fallback_file_count) == (1, 0)
             async with repositories.sessions() as session:
-                target = SnapshotTarget(branch_id, sha, scan.FILE_POLICY_VERSION)
+                target = SnapshotTarget(
+                    branch_id,
+                    sha,
+                    scan.FILE_POLICY_VERSION,
+                    processor.PROCESSING_VERSION,
+                )
                 assert (
                     await reusable_manifest(repositories, session, target)
                 ).id == first.id
@@ -323,7 +330,12 @@ def test_ingestion_preserves_the_manifest_when_a_later_attempt_fails(
                         await reusable_manifest(
                             repositories,
                             session,
-                            SnapshotTarget(branch_id, sha, target.policy_version + 1),
+                            SnapshotTarget(
+                                branch_id,
+                                sha,
+                                target.policy_version + 1,
+                                processor.PROCESSING_VERSION,
+                            ),
                         )
                         is None
                     )
@@ -332,6 +344,7 @@ def test_ingestion_preserves_the_manifest_when_a_later_attempt_fails(
             expected_sha = "ab" * 20 if failure == "moved" else sha
             second = await enqueue(expected_sha)
             assert second.state == "failed"
+            assert (second.chunk_count, second.fallback_file_count) == (None, None)
             reason = {
                 "private": "Public repository or branch is unavailable",
                 "branch": "Public repository or branch is unavailable",
@@ -375,5 +388,48 @@ def test_scan_accepts_a_snapshot_with_zero_eligible_files(tmp_path: Path) -> Non
         await git.acquire(REPOSITORY, "main", clone)
         manifest = await scan.scan_snapshot(git, clone, sha)
         assert manifest.tracked_count == 1 and manifest.files == []
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("stalled", [True, False])
+def test_blob_read_deadline_excludes_source_processing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stalled: bool
+) -> None:
+    sha = "12" * 20
+    blob = "34" * 20
+    fake_git(
+        tmp_path,
+        monkeypatch,
+        f"""import sys
+import time
+if "ls-tree" in sys.argv:
+    sys.stdout.buffer.write(b"100644 blob {blob} 1\\tapp.py\\0")
+else:
+    for request in sys.stdin.buffer:
+        if {stalled}:
+            time.sleep(60)
+        else:
+            sys.stdout.buffer.write(b"{blob} blob 1\\nx\\n")
+            sys.stdout.buffer.flush()
+""",
+    )
+    monkeypatch.setattr(git_module, "GIT_TIMEOUT", 0.3)
+
+    async def slow_processing(_file: scan.ManifestFile, source: bytes) -> None:
+        assert source == b"x"
+        await asyncio.sleep(0.45)
+
+    async def check() -> None:
+        if stalled:
+            with pytest.raises(SnapshotError, match="Git exceeded its time limit"):
+                await scan.scan_snapshot(
+                    Git(), tmp_path, sha, visit_source=slow_processing
+                )
+        else:
+            manifest = await scan.scan_snapshot(
+                Git(), tmp_path, sha, visit_source=slow_processing
+            )
+            assert manifest.tracked_count == len(manifest.files) == 1
 
     asyncio.run(check())

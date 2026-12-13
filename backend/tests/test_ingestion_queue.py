@@ -12,6 +12,7 @@ from sqlalchemy.sql import Executable
 
 from app.integrations.github import RepositoryName
 from app.main import app
+from app.modules.indexing import processor
 from app.modules.indexing import service as snapshots
 from app.modules.indexing.models import IngestionAttempt, SnapshotFile
 from app.modules.indexing.queue import MAX_PENDING
@@ -143,6 +144,12 @@ def test_queue_deduplicates_enforces_capacity_and_publishes_atomically(
                 await client.get(progress_path(alice_id, str(uuid4())), headers=alice)
             ).status_code == 404
             async with app.state.session_factory() as session:
+                attempt = await session.get(IngestionAttempt, UUID(first_id))
+                assert attempt is not None
+                assert (attempt.chunk_count, attempt.fallback_file_count) == (
+                    None,
+                    None,
+                )
                 assert not await session.scalar(
                     select(func.count()).where(
                         SnapshotFile.ingestion_id == UUID(first_id)
@@ -152,6 +159,11 @@ def test_queue_deduplicates_enforces_capacity_and_publishes_atomically(
             branch_sha = "12" * 20
             assert (await add(charlie)).status_code == 409
             branch_sha = sha
+            with monkeypatch.context() as changed:
+                changed.setattr(
+                    processor, "PROCESSING_VERSION", processor.PROCESSING_VERSION + 1
+                )
+                assert (await add(charlie)).status_code == 409
             queued = []
             for number in range(MAX_PENDING):
                 response = await add(alice, f"branch-{number}")
@@ -207,6 +219,12 @@ def test_queue_deduplicates_enforces_capacity_and_publishes_atomically(
                 progress["state"] == "running" and progress["stage"] == "revalidating"
             )
             async with app.state.session_factory() as session:
+                attempt = await session.get(IngestionAttempt, UUID(first_id))
+                assert attempt is not None
+                assert (attempt.chunk_count, attempt.fallback_file_count) == (
+                    None,
+                    None,
+                )
                 assert not await session.scalar(
                     select(func.count()).where(
                         SnapshotFile.ingestion_id == UUID(first_id)
@@ -217,6 +235,9 @@ def test_queue_deduplicates_enforces_capacity_and_publishes_atomically(
             assert finished["stage"] == "complete"
             assert finished["eligible_count"] == finished["tracked_count"] == 1
             async with app.state.session_factory() as session:
+                attempt = await session.get(IngestionAttempt, UUID(first_id))
+                assert attempt is not None
+                assert (attempt.chunk_count, attempt.fallback_file_count) == (1, 0)
                 files = (
                     await session.scalars(
                         select(SnapshotFile.path).where(

@@ -11,12 +11,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.integrations.git import Git, SnapshotError
 from app.integrations.github import GitHubNotFound, GitHubUnavailable
+from app.modules.indexing import processor
 from app.modules.indexing.models import IngestionAttempt, SnapshotFile
 from app.modules.indexing.queue import INTERRUPTED_REASON, completed_attempt
-from app.modules.indexing.scan import FILE_POLICY_VERSION, scan_snapshot
+from app.modules.indexing.scan import (
+    FILE_POLICY_VERSION,
+    Manifest,
+    ManifestFile,
+    scan_snapshot,
+)
 from app.modules.repositories.service import RepositoryService
 
 MAX_REPOSITORY_KIB = 256 * 1024
+SCAN_TIMEOUT = 300
 
 
 @dataclass(frozen=True)
@@ -24,6 +31,13 @@ class SnapshotTarget:
     branch_id: UUID
     sha: str
     policy_version: int
+    processing_version: int | None
+
+    def check_versions(self) -> None:
+        if self.policy_version != FILE_POLICY_VERSION:
+            raise SnapshotError("File selection policy changed")
+        if self.processing_version != processor.PROCESSING_VERSION:
+            raise SnapshotError("Source processing version changed")
 
 
 async def reusable_manifest(
@@ -31,13 +45,18 @@ async def reusable_manifest(
 ) -> IngestionAttempt | None:
     if (
         target.policy_version != FILE_POLICY_VERSION
+        or target.processing_version != processor.PROCESSING_VERSION
         or not await repositories.snapshot_is_available(
             session, target.branch_id, target.sha
         )
     ):
         return None
     return await completed_attempt(
-        session, target.branch_id, target.sha, target.policy_version
+        session,
+        target.branch_id,
+        target.sha,
+        target.policy_version,
+        processor.PROCESSING_VERSION,
     )
 
 
@@ -63,6 +82,7 @@ class SnapshotIngestor:
                         IngestionAttempt.branch_id,
                         IngestionAttempt.target_sha,
                         IngestionAttempt.policy_version,
+                        IngestionAttempt.processing_version,
                     )
                 )
             ).one_or_none()
@@ -94,8 +114,7 @@ class SnapshotIngestor:
             )
 
     async def _scan(self, ingestion_id: UUID, target: SnapshotTarget) -> None:
-        if target.policy_version != FILE_POLICY_VERSION:
-            raise SnapshotError("File selection policy changed")
+        target.check_versions()
         verified = await self.repositories.verify_snapshot_branch(target.branch_id)
         async with (
             self.repositories.writes,
@@ -124,7 +143,9 @@ class SnapshotIngestor:
             await self.git.check_disk(directory)
 
             await self._stage(ingestion_id, "scanning")
-            manifest = await scan_snapshot(self.git, directory, target.sha)
+            manifest, chunk_count, fallback_file_count = await self._process_snapshot(
+                directory, target
+            )
             await self._stage(
                 ingestion_id,
                 "revalidating",
@@ -144,6 +165,14 @@ class SnapshotIngestor:
                 )
                 if attempt is None or attempt.state != "running":
                     return
+                if target != SnapshotTarget(
+                    attempt.branch_id,
+                    attempt.target_sha,
+                    attempt.policy_version,
+                    attempt.processing_version,
+                ):
+                    raise SnapshotError("Ingestion target changed")
+                target.check_versions()
                 if manifest.files:
                     await session.execute(
                         insert(SnapshotFile),
@@ -162,8 +191,35 @@ class SnapshotIngestor:
                 attempt.stage = "complete"
                 attempt.tracked_count = manifest.tracked_count
                 attempt.eligible_count = len(manifest.files)
+                attempt.chunk_count = chunk_count
+                attempt.fallback_file_count = fallback_file_count
         finally:
             await asyncio.to_thread(shutil.rmtree, workspace)
+
+    async def _process_snapshot(
+        self, directory: Path, target: SnapshotTarget
+    ) -> tuple[Manifest, int, int]:
+        chunk_count = fallback_file_count = 0
+        try:
+            async with (
+                asyncio.timeout(SCAN_TIMEOUT),
+                processor.source_processor(target.branch_id, target.sha) as child,
+            ):
+
+                async def visit(file: ManifestFile, blob: bytes) -> None:
+                    nonlocal chunk_count, fallback_file_count
+                    chunks, fallback = await processor.process_blob(
+                        child, file.path, blob
+                    )
+                    chunk_count += chunks
+                    fallback_file_count += fallback
+
+                manifest = await scan_snapshot(
+                    self.git, directory, target.sha, visit_source=visit
+                )
+        except TimeoutError:
+            raise SnapshotError("Snapshot scan exceeded its time limit") from None
+        return manifest, chunk_count, fallback_file_count
 
     async def _stage(
         self,

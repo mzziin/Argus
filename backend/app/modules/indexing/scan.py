@@ -4,6 +4,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
+from app.integrations import git as git_integration
 from app.integrations.git import Git, SnapshotError
 from app.modules.indexing.languages import detect_language
 
@@ -76,9 +77,15 @@ async def scan_snapshot(
 
     files = []
     if candidates:
-        async with git.process(directory, "cat-file", "--batch", stdin=True) as process:
+        async with git.process(
+            directory, "cat-file", "--batch", stdin=True, whole_process_timeout=False
+        ) as process:
             for candidate in candidates:
-                blob = await _eligible_blob(process, candidate)
+                try:
+                    async with asyncio.timeout(git_integration.GIT_TIMEOUT):
+                        blob = await _eligible_blob(process, candidate)
+                except TimeoutError:
+                    raise SnapshotError("Git exceeded its time limit") from None
                 if blob is not None:
                     if visit_source is not None:
                         await visit_source(candidate, blob)

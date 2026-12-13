@@ -35,7 +35,7 @@ python3.12 -m venv .venv
 .venv/bin/python -m pip check
 ```
 
-From `backend/`, download the pinned tokenizer JSON once before running backend tests.
+From `backend/`, download the pinned tokenizer JSON once before running repository ingestion or backend tests.
 
 ```sh
 mkdir -p assets
@@ -95,14 +95,16 @@ Sign in and send `Authorization: Bearer <access_token>` with each request.
 | Request | Result |
 | --- | --- |
 | `GET /repositories/discover?url=…&page=1` | List up to 30 branches for a public HTTPS GitHub repository. Use `next_page` to request the next page. |
-| `POST /repositories` | Send JSON with `url` and optional `branch`. Argus uses the default branch when omitted. A `202` starts or joins an ingestion. A `200` reuses a completed file manifest. Both return `association_id`, `ingestion_id`, and `state`. |
+| `POST /repositories` | Send JSON with `url` and optional `branch`. Argus uses the default branch when omitted. A `202` starts or joins an ingestion. A `200` reuses a completed result for the same commit and current processing rules. Both return `association_id`, `ingestion_id`, and `state`. |
 | `GET /repositories/{association_id}/ingestions/{ingestion_id}` | Poll the target commit, state, stage, file counts, and any failure reason. The terminal states are `ingested`, `failed`, and `interrupted`. |
 | `GET /repositories` | List your tracked repository branches and their availability. |
 | `DELETE /repositories/{association_id}` | Remove your association and its progress access. Returns `204`. |
 
 Ingestion continues after the client disconnects. Repeat the same add request after a failure or interruption to retry. A `409` means a different snapshot of the branch is in progress. A `503` includes `Retry-After` when verification or queue capacity is temporarily unavailable. A completed manifest has `index_ready=false` until searchable indexes are implemented.
 
-Run the API with one worker. It processes one ingestion at a time and queues up to eight more. Git fetches one branch at depth one with a 120-second deadline, 64 KiB of retained diagnostics, and a 512 MiB sampled disk limit. Argus rejects repositories reported above 256 MiB, caps each scan at 10,000 tracked entries, and skips files over 1 MiB. It stores file metadata and removes the temporary clone when processing ends. A restart marks unfinished attempts interrupted and clears abandoned clone directories.
+Run the API with one worker. It processes one ingestion at a time and queues up to eight more. Git fetches one branch at depth one with a 120-second deadline, 64 KiB of retained diagnostics, and a 512 MiB sampled disk limit. Argus rejects repositories reported above 256 MiB, caps each scan at 10,000 tracked entries, and skips files over 1 MiB. The scan has a five-minute deadline, with a separate 120-second limit on each Git blob read.
+
+Argus parses each eligible file and splits it into chunks of up to 512 tokens. Files with syntax errors use text-based chunking. After rechecking access, Argus saves the file manifest and result counts and removes the temporary clone. Source text and chunks are transient. A restart marks unfinished attempts interrupted and clears abandoned clone directories.
 
 ## Install the CLI package
 
