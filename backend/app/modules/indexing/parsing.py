@@ -1,5 +1,5 @@
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cache
 from importlib import import_module
 from typing import Literal
@@ -47,6 +47,7 @@ class ParsedSource:
     language: SourceLanguage
     declarations: tuple[Declaration, ...]
     needs_text_fallback: bool
+    tree: Tree | None = field(default=None, repr=False, compare=False)
 
 
 @cache
@@ -74,7 +75,7 @@ def parse_source(language: SourceLanguage, source: bytes) -> ParsedSource:
                         kind,
                     )
                 )
-        return ParsedSource(language, tuple(declarations), needs_text_fallback=False)
+        return ParsedSource(language, tuple(declarations), False, tree)
     except Exception:  # noqa: BLE001 - keep native parser and grammar errors private
         raise SnapshotError("Could not parse source file") from None
 

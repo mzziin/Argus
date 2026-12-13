@@ -35,6 +35,17 @@ python3.12 -m venv .venv
 .venv/bin/python -m pip check
 ```
 
+From `backend/`, download the pinned tokenizer JSON once before running backend tests.
+
+```sh
+mkdir -p assets
+curl --fail --location \
+  https://huggingface.co/jinaai/jina-embeddings-v2-base-code/resolve/516f4baf13dec4ddddda8631e019b5737c8bc250/tokenizer.json \
+  --output assets/jina-code-tokenizer.json
+```
+
+Argus loads this local file and verifies its SHA-256 digest, `b01c78a902aa4facb2f47f95449f48e2f7bbfea5d2472ee2f6ce92323c6f86e5`. Chunking uses the tokenizer offline with special tokens enabled and truncation disabled. [Pinned tokenizer asset](https://huggingface.co/jinaai/jina-embeddings-v2-base-code/blob/516f4baf13dec4ddddda8631e019b5737c8bc250/tokenizer.json)
+
 From the repository root, start PostgreSQL and wait for the health check. Create the test database once per database volume before running the backend tests.
 
 ```sh
