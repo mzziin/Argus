@@ -16,6 +16,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
+from app.modules.indexing import processor
 from app.modules.indexing.models import IngestionAttempt
 from app.modules.indexing.scan import FILE_POLICY_VERSION
 
@@ -35,7 +36,11 @@ class IngestionQueueFull(Exception):
 
 
 async def completed_attempt(
-    session: AsyncSession, branch_id: UUID, sha: str, policy_version: int
+    session: AsyncSession,
+    branch_id: UUID,
+    sha: str,
+    policy_version: int,
+    processing_version: int,
 ) -> IngestionAttempt | None:
     return await session.scalar(
         select(IngestionAttempt)
@@ -43,6 +48,7 @@ async def completed_attempt(
             IngestionAttempt.branch_id == branch_id,
             IngestionAttempt.target_sha == sha,
             IngestionAttempt.policy_version == policy_version,
+            IngestionAttempt.processing_version == processing_version,
             IngestionAttempt.state == "ingested",
         )
         .order_by(IngestionAttempt.id)
@@ -64,7 +70,7 @@ class IngestionQueue:
     ) -> tuple[IngestionAttempt | None, bool]:
         """Called with the repository write lock through commit and enqueue."""
         completed = await completed_attempt(
-            session, branch_id, sha, FILE_POLICY_VERSION
+            session, branch_id, sha, FILE_POLICY_VERSION, processor.PROCESSING_VERSION
         )
         if completed is not None:
             return completed, False
@@ -75,7 +81,15 @@ class IngestionQueue:
             )
         )
         if active is not None:
-            if (active.target_sha, active.policy_version) == (sha, FILE_POLICY_VERSION):
+            if (
+                active.target_sha,
+                active.policy_version,
+                active.processing_version,
+            ) == (
+                sha,
+                FILE_POLICY_VERSION,
+                processor.PROCESSING_VERSION,
+            ):
                 return active, False
             if allow_new:
                 raise IngestionConflict
@@ -89,6 +103,7 @@ class IngestionQueue:
             branch_id=branch_id,
             target_sha=sha,
             policy_version=FILE_POLICY_VERSION,
+            processing_version=processor.PROCESSING_VERSION,
             state="queued",
             stage="queued",
         )

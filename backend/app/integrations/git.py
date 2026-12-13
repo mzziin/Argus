@@ -74,11 +74,12 @@ class Git:
         *arguments: str,
         stdin: bool = False,
         diagnostics: bytearray | None = None,
+        whole_process_timeout: bool = True,
     ) -> AsyncIterator[asyncio.subprocess.Process]:
         if os.name != "posix":
             raise SnapshotError("Snapshot acquisition requires POSIX process groups")
         try:
-            async with asyncio.timeout(GIT_TIMEOUT):
+            async with asyncio.timeout(GIT_TIMEOUT if whole_process_timeout else None):
                 process = await asyncio.create_subprocess_exec(
                     "git",
                     "-c",
@@ -103,14 +104,15 @@ class Git:
                 stderr = asyncio.create_task(_drain(process.stderr, diagnostics))
                 try:
                     yield process
-                    if process.stdin is not None:
-                        process.stdin.close()
-                    await _drain(process.stdout, diagnostics)
-                    await asyncio.shield(stderr)
-                    if await process.wait() != 0:
-                        raise SnapshotError(
-                            "Git could not read the repository snapshot"
-                        )
+                    async with asyncio.timeout(GIT_TIMEOUT):
+                        if process.stdin is not None:
+                            process.stdin.close()
+                        await _drain(process.stdout, diagnostics)
+                        await asyncio.shield(stderr)
+                        if await process.wait() != 0:
+                            raise SnapshotError(
+                                "Git could not read the repository snapshot"
+                            )
                 except BaseException:
                     # The group can still have children when the Git leader has exited.
                     with suppress(ProcessLookupError):

@@ -1,38 +1,16 @@
 import asyncio
 import re
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
+from app.integrations import git as git_integration
 from app.integrations.git import Git, SnapshotError
+from app.modules.indexing.languages import detect_language
 
 FILE_POLICY_VERSION = 1
 MAX_TRACKED_ENTRIES = 10_000
 MAX_FILE_BYTES = 1024 * 1024
-SOURCE_SUFFIXES = frozenset(
-    {
-        ".py",
-        ".pyi",
-        ".js",
-        ".jsx",
-        ".mjs",
-        ".cjs",
-        ".ts",
-        ".tsx",
-        ".mts",
-        ".cts",
-        ".java",
-        ".cs",
-        ".c",
-        ".h",
-        ".cc",
-        ".cpp",
-        ".cxx",
-        ".hh",
-        ".hpp",
-        ".hxx",
-        ".go",
-    }
-)
 EXCLUDED_DIRECTORIES = frozenset(
     {
         ".git",
@@ -79,7 +57,13 @@ class Manifest:
     files: list[ManifestFile]
 
 
-async def scan_snapshot(git: Git, directory: Path, sha: str) -> Manifest:
+async def scan_snapshot(
+    git: Git,
+    directory: Path,
+    sha: str,
+    *,
+    visit_source: Callable[[ManifestFile, bytes], Awaitable[None]] | None = None,
+) -> Manifest:
     candidates = []
     tracked_count = 0
     async with git.process(directory, "ls-tree", "-r", "-l", "-z", sha) as process:
@@ -93,10 +77,20 @@ async def scan_snapshot(git: Git, directory: Path, sha: str) -> Manifest:
 
     files = []
     if candidates:
-        async with git.process(directory, "cat-file", "--batch", stdin=True) as process:
+        async with git.process(
+            directory, "cat-file", "--batch", stdin=True, whole_process_timeout=False
+        ) as process:
             for candidate in candidates:
-                if await _is_source_blob(process, candidate):
+                try:
+                    async with asyncio.timeout(git_integration.GIT_TIMEOUT):
+                        blob = await _eligible_blob(process, candidate)
+                except TimeoutError:
+                    raise SnapshotError("Git exceeded its time limit") from None
+                if blob is not None:
+                    if visit_source is not None:
+                        await visit_source(candidate, blob)
                     files.append(candidate)
+                del blob
     return Manifest(tracked_count, files)
 
 
@@ -138,7 +132,7 @@ def _candidate(record: bytes) -> ManifestFile | None:
         return None
     filename = PurePosixPath(parts[-1])
     if (
-        filename.suffix not in SOURCE_SUFFIXES
+        detect_language(filename.name) is None
         or filename.name.endswith(GENERATED_SUFFIXES)
         or filename.stem in SENSITIVE_STEMS
         or filename.name.startswith(".env.")
@@ -147,9 +141,9 @@ def _candidate(record: bytes) -> ManifestFile | None:
     return ManifestFile(path, digest.decode("ascii"), size)
 
 
-async def _is_source_blob(
+async def _eligible_blob(
     process: asyncio.subprocess.Process, candidate: ManifestFile
-) -> bool:
+) -> bytes | None:
     assert process.stdin is not None and process.stdout is not None
     process.stdin.write(candidate.blob_id.encode("ascii") + b"\n")
     await process.stdin.drain()
@@ -167,13 +161,14 @@ async def _is_source_blob(
     except asyncio.IncompleteReadError:
         raise SnapshotError("Git returned an incomplete source blob") from None
     if b"\0" in blob:
-        return False
+        return None
     try:
         blob.decode("utf-8")
     except UnicodeDecodeError:
-        return False
+        return None
     header = blob[:4096].lower()
-    return not (
-        b"do not edit" in header
-        and (b"code generated" in header or b"auto-generated" in header)
-    )
+    if b"do not edit" in header and (
+        b"code generated" in header or b"auto-generated" in header
+    ):
+        return None
+    return blob
